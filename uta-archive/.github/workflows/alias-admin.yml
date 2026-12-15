@@ -1,0 +1,88 @@
+name: uta-archive alias management
+on:
+  workflow_dispatch:
+    inputs:
+      alias_action:
+        description: Alias 操作
+        required: true
+        type: choice
+        options: [add, update, delete]
+      source:
+        description: 原始表記（新增／修改後表記／刪除目標）
+        required: true
+        type: string
+      old_source:
+        description: 修改前的原始表記（update 才需要）
+        required: false
+        type: string
+      canonical:
+        description: 必須存在於 site/data/songs/*.csv 的正式歌名
+        required: false
+        type: string
+      artist:
+        description: 歌手（可空白）
+        required: false
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: uta-archive-data-writer
+  cancel-in-progress: false
+jobs:
+  alias:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ALLOWED_ACTORS: ${{ vars.UTA_ALLOWED_ACTORS }}
+      ALIAS_ACTION: ${{ inputs.alias_action }}
+      ALIAS_SOURCE: ${{ inputs.source }}
+      ALIAS_OLD_SOURCE: ${{ inputs.old_source }}
+      ALIAS_CANONICAL: ${{ inputs.canonical }}
+      ALIAS_ARTIST: ${{ inputs.artist }}
+    steps:
+      - name: Validate authorized actor
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, sys
+          allowed = {x.strip().lower() for x in os.environ.get('ALLOWED_ACTORS', '').split(',') if x.strip()}
+          actor = os.environ.get('GITHUB_ACTOR', '').strip().lower()
+          if not allowed or actor not in allowed:
+              print(f'拒絕未授權的 Alias 操作：{actor or "unknown"}', file=sys.stderr)
+              raise SystemExit(1)
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Refresh latest branch
+        shell: bash
+        run: |
+          branch="${{ github.event.repository.default_branch }}"
+          git fetch origin "$branch"
+          git reset --hard "origin/$branch"
+      - name: Apply alias operation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m backend.alias_admin \
+            --data-dir data --site-data-dir site/data \
+            --action "$ALIAS_ACTION" --source "$ALIAS_SOURCE" \
+            --old-source "$ALIAS_OLD_SOURCE" \
+            --canonical "$ALIAS_CANONICAL" --artist "$ALIAS_ARTIST"
+      - name: Validate public website data
+        run: python -m backend.main validate --root .
+      - name: Commit alias change
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/aliases/aliases.json data/cache/
+          if git diff --cached --quiet; then echo 'Alias 沒有變更。'; exit 0; fi
+          git commit -m "chore(alias): ${ALIAS_ACTION} song alias"
+          git push origin HEAD:${{ github.event.repository.default_branch }}

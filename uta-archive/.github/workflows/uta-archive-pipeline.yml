@@ -1,0 +1,106 @@
+name: uta-archive pipeline
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每 6 小時嘗試續掃一次；GitHub 排程可能延遲執行。
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  # 所有會寫入 data/ 的工作流程都必須共用此 group。
+  group: uta-archive-data-writer
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      YOUTUBE_API: ${{ secrets.YOUTUBE_API }}
+      ALLOWED_ACTORS: ${{ vars.UTA_ALLOWED_ACTORS }}
+
+    steps:
+      - name: Validate manual trigger actor
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, sys
+          allowed = {x.strip().lower() for x in os.environ.get('ALLOWED_ACTORS', '').split(',') if x.strip()}
+          actor = os.environ.get('GITHUB_ACTOR', '').strip().lower()
+          if not allowed:
+              print('拒絕手動執行：請先設定 Repository Variable UTA_ALLOWED_ACTORS。', file=sys.stderr)
+              raise SystemExit(1)
+          if actor not in allowed:
+              print(f'拒絕未授權的觸發者：{actor}', file=sys.stderr)
+              raise SystemExit(1)
+          print(f'已授權觸發者：{actor}')
+          PY
+
+      - name: Checkout latest default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Refresh branch before data writes
+        shell: bash
+        run: |
+          branch="${{ github.event.repository.default_branch }}"
+          git fetch origin "$branch"
+          git reset --hard "origin/$branch"
+
+      - name: Run scan, standardize, publish and validate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${YOUTUBE_API:-}" ]]; then
+            echo '缺少 Repository Secret：YOUTUBE_API' >&2
+            exit 2
+          fi
+
+          # scan exit code 1 代表 API 配額耗盡／暫停：保留已完成影片與已寫入 raw JSONL，
+          # 仍處理本輪已完成的資料；exit code 2 才視為程式錯誤。
+          set +e
+          python -m backend.main scan
+          scan_status=$?
+          set -e
+          if [[ "$scan_status" -ne 0 && "$scan_status" -ne 1 ]]; then
+            echo "scan 發生錯誤，exit=$scan_status" >&2
+            exit "$scan_status"
+          fi
+          if [[ "$scan_status" -eq 1 ]]; then
+            echo 'YouTube API 配額暫停；處理本輪已完成的時間軸，未完成影片將於下次排程續掃。'
+          fi
+
+          python -m backend.main standardize --mode incremental
+          python -m backend.main publish
+          python -m backend.main validate
+
+      - name: Commit data and checkpoint changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/ site/data/
+          if git diff --cached --quiet; then
+            echo '沒有新的資料或進度變更，不需要 commit。'
+            exit 0
+          fi
+          git commit -m 'chore(data): update uta-archive scan results'
+          git push origin HEAD:${{ github.event.repository.default_branch }}

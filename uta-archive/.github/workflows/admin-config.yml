@@ -1,0 +1,124 @@
+name: uta-archive admin config
+
+on:
+  workflow_dispatch:
+    inputs:
+      admin_action:
+        description: 管理操作
+        required: true
+        type: choice
+        options:
+          - update_channels
+      channels_json:
+        description: channels.json 完整 JSON（由 /admin/ 傳入）
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  # 與抓歌 pipeline 共用，避免設定更新與資料發布同時寫入 Repository。
+  group: uta-archive-data-writer
+  cancel-in-progress: false
+
+jobs:
+  update-config:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ALLOWED_ACTORS: ${{ vars.UTA_ALLOWED_ACTORS }}
+      ADMIN_ACTION: ${{ inputs.admin_action }}
+      CHANNELS_JSON: ${{ inputs.channels_json }}
+    steps:
+      - name: Validate manual trigger actor
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, sys
+          allowed = {x.strip().lower() for x in os.environ.get('ALLOWED_ACTORS', '').split(',') if x.strip()}
+          actor = os.environ.get('GITHUB_ACTOR', '').strip().lower()
+          if not allowed or actor not in allowed:
+              print(f'拒絕未授權的管理操作：{actor or "unknown"}', file=sys.stderr)
+              raise SystemExit(1)
+          PY
+
+      - name: Checkout latest default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Refresh latest branch before write
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="${{ github.event.repository.default_branch }}"
+          git fetch origin "$branch"
+          git reset --hard "origin/$branch"
+
+      - name: Validate and write channels.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$ADMIN_ACTION" != "update_channels" ]]; then
+            echo '不支援的管理操作。' >&2
+            exit 2
+          fi
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          raw = os.environ.get('CHANNELS_JSON', '')
+          if not raw or len(raw.encode('utf-8')) > 9000:
+              raise SystemExit('channels_json 不可空白，且不得超過 9,000 bytes。')
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(f'JSON 格式錯誤：{exc}')
+          if not isinstance(data, dict) or not isinstance(data.get('channels'), list):
+              raise SystemExit('格式必須是 {"channels": [...]}。')
+          seen = set()
+          clean = []
+          for i, item in enumerate(data['channels']):
+              if not isinstance(item, dict):
+                  raise SystemExit(f'第 {i + 1} 筆必須是物件。')
+              channel = item.get('channel_id')
+              playlist = item.get('playlist_id')
+              if bool(channel) == bool(playlist):
+                  raise SystemExit(f'第 {i + 1} 筆必須且只能有 channel_id 或 playlist_id。')
+              key = channel or playlist
+              pattern = r'^UC[A-Za-z0-9_-]{20,}$' if channel else r'^PL[A-Za-z0-9_-]{20,}$'
+              if not isinstance(key, str) or not re.fullmatch(pattern, key):
+                  raise SystemExit(f'第 {i + 1} 筆 ID 格式不正確。')
+              if key in seen:
+                  raise SystemExit(f'來源 ID 重複：{key}')
+              seen.add(key)
+              row = {'channel_id': channel} if channel else {'playlist_id': playlist}
+              name = item.get('name', '')
+              if name:
+                  if not isinstance(name, str) or len(name) > 120:
+                      raise SystemExit(f'第 {i + 1} 筆 name 必須是 120 字以內的文字。')
+                  row['name'] = name.strip()
+              clean.append(row)
+          path = Path('data/config/channels.json')
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps({'channels': clean}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          print(f'已驗證並寫入 {len(clean)} 個來源。')
+          PY
+
+      - name: Commit configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/config/channels.json
+          if git diff --cached --quiet; then
+            echo '設定沒有變更，不需要 commit。'
+            exit 0
+          fi
+          git commit -m 'chore(admin): update scan channels'
+          git push origin HEAD:${{ github.event.repository.default_branch }}

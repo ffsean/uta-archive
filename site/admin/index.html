@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>UTA Archive 管理後台</title>
+  <link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+  <header class="topbar">
+    <div><p class="eyebrow">UTA ARCHIVE</p><h1>管理後台</h1></div>
+    <a href="../index.html">返回歌曲資料庫 ↗</a>
+  </header>
+  <main>
+    <section class="panel" aria-labelledby="connect-title">
+      <div class="section-heading"><div><p class="eyebrow">CONNECTION</p><h2 id="connect-title">Repository 連線</h2></div><span id="connection-state" class="pill">尚未解鎖</span></div>
+      <div class="settings-grid">
+        <label>GitHub 帳號／組織<input id="owner" autocomplete="off" placeholder="例如：your-account"></label>
+        <label>Repository<input id="repo" autocomplete="off" placeholder="例如：uta-archive"></label>
+        <label>分支<input id="branch" value="main" autocomplete="off"></label>
+        <label>Fine-grained PAT<input id="pat" type="password" autocomplete="off" placeholder="僅限此 Repository 的 Actions Read/Write"></label>
+      </div>
+      <div class="actions"><button id="unlock" class="primary">解鎖並讀取設定</button><button id="lock" class="secondary" disabled>鎖定／清除 Token</button></div>
+      <p class="hint">PAT 只保存在目前頁面的記憶體中，不會寫入 localStorage、Cookie 或任何檔案。重新整理或關閉頁面後需要重新解鎖。</p>
+    </section>
+
+    <section class="panel" aria-labelledby="channels-title">
+      <div class="section-heading"><div><p class="eyebrow">CHANNEL SOURCES</p><h2 id="channels-title">掃描來源管理</h2></div><span id="count" class="pill">0 個來源</span></div>
+      <p class="hint">每筆來源只能填一種：YouTube 頻道 ID／URL，或播放清單 ID／URL。設定儲存在 Repository 的 <code>data/config/channels.json</code>。</p>
+      <div class="table-wrap">
+        <table><thead><tr><th>來源類型</th><th>頻道／播放清單 ID 或 URL</th><th>顯示名稱</th><th></th></tr></thead><tbody id="channel-rows"><tr class="empty"><td colspan="4">請先解鎖並讀取 Repository 設定。</td></tr></tbody></table>
+      </div>
+      <div class="actions split"><button id="add-channel" class="secondary" disabled>＋ 新增來源</button><button id="save-channels" class="primary" disabled>儲存設定至 GitHub</button></div>
+      <p id="save-note" class="hint" aria-live="polite">儲存會透過 GitHub Actions 執行，不會讓瀏覽器直接修改 Repository Contents。</p>
+    </section>
+
+    <section class="panel" aria-labelledby="review-title">
+      <div class="section-heading"><div><p class="eyebrow">HUMAN REVIEW</p><h2 id="review-title">待審核歌曲</h2></div><div class="review-tools"><span id="pending-count" class="pill">尚未載入</span><button id="refresh-pending" class="secondary" disabled>重新整理</button></div></div>
+      <p class="hint">資料來源：data/pending/publish-pending.jsonl。原始留言與來源資訊只供核對；確認後才會透過 GitHub Actions 寫入正式歌曲 CSV。駁回資料會保留在 reviewed.jsonl 審核紀錄。</p>
+      <div id="pending-list" class="pending-list"><p class="hint">解鎖 Repository 後載入待審核資料。</p></div>
+    </section>
+
+    <section class="panel" aria-labelledby="aliases-title">
+      <div class="section-heading"><div><p class="eyebrow">ALIAS LIBRARY</p><h2 id="aliases-title">Alias 管理</h2></div><span id="alias-count" class="pill">尚未載入</span></div>
+      <p class="hint">Alias 只保存人工確認的舊表記。Canonical 不另存副本，必須對應 <code>site/data/songs/*.csv</code> 中已存在的正式歌名。新增、修改、刪除都由 GitHub Actions 寫入，並清除標準化 Cache。</p>
+      <label class="alias-search-label">搜尋 Alias<input id="alias-search" type="search" placeholder="搜尋原始表記、正式歌名或歌手" autocomplete="off" disabled></label>
+      <div class="alias-form">
+        <label>原始表記<input id="alias-source" maxlength="300" placeholder="例如：YOASOBI 夜に駆ける"></label>
+        <label>正式歌名（Canonical）<input id="alias-canonical" maxlength="300" placeholder="必須與歌曲庫中的正式歌名一致"></label>
+        <label>歌手（選填）<input id="alias-artist" maxlength="200" placeholder="例如：YOASOBI"></label>
+      </div>
+      <input id="alias-old-source" type="hidden">
+      <div class="actions"><button id="save-alias" class="primary" disabled>新增 Alias</button><button id="cancel-alias-edit" class="secondary" type="button" hidden>取消修改</button><button id="refresh-aliases" class="secondary" type="button" disabled>重新整理</button></div>
+      <div class="table-wrap alias-table-wrap"><table><thead><tr><th>原始表記</th><th>正式歌名</th><th>歌手</th><th>來源</th><th>操作</th></tr></thead><tbody id="alias-rows"><tr class="empty"><td colspan="5">解鎖 Repository 後載入 Alias。</td></tr></tbody></table></div>
+    </section>
+
+    <section class="panel" aria-labelledby="runs-title">
+      <div class="section-heading"><div><p class="eyebrow">WORKFLOWS</p><h2 id="runs-title">執行狀態總覽</h2></div><button id="refresh-runs" class="secondary" disabled>重新整理</button></div>
+      <h3 class="subheading">抓歌流程</h3>
+      <div id="pipeline-runs" class="runs"><p class="hint">解鎖後可查看最近的抓歌執行紀錄。</p></div>
+      <div class="actions"><button id="run-pipeline" class="secondary" disabled>手動執行抓歌流程</button></div>
+      <h3 class="subheading">設定更新</h3>
+      <div id="runs" class="runs"><p class="hint">解鎖後可查看最近的設定更新工作。</p></div>
+      <h3 class="subheading">歌曲審核</h3>
+      <div id="review-runs" class="runs"><p class="hint">解鎖後可查看最近的審核工作。</p></div>
+      <h3 class="subheading">Alias 管理</h3>
+      <div id="alias-runs" class="runs"><p class="hint">解鎖後可查看最近的 Alias 管理工作。</p></div>
+      <p class="hint">狀態與執行時間來自 GitHub Actions；點選紀錄可查看完整日誌。手動觸發仍會由 Actions 檢查 github.actor 是否位於 UTA_ALLOWED_ACTORS 白名單。</p>
+    </section>
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
+  </main>
+  <template id="row-template">
+    <tr>
+      <td><select class="kind" aria-label="來源類型"><option value="channel">YouTube 頻道</option><option value="playlist">播放清單</option></select></td>
+      <td><input class="source-id" placeholder="貼上 ID 或 YouTube URL" autocomplete="off"></td>
+      <td><input class="source-name" placeholder="顯示名稱（選填）" autocomplete="off"></td>
+      <td><button class="remove danger" type="button" aria-label="刪除來源">刪除</button></td>
+    </tr>
+  </template>
+  <script src="assets/admin.js" defer></script>
+</body>
+</html>

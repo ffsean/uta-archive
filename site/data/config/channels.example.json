@@ -1,0 +1,6 @@
+{
+  "channels": [
+    {"channel_id": "UCxxxxxxxxxxxxxxxxxxxxxx", "name": "Channel display name"},
+    {"playlist_id": "PLxxxxxxxxxxxxxxxxxxxxxx", "name": "Optional playlist label"}
+  ]
+}

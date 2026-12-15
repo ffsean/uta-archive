@@ -1,64 +1,91 @@
-# UtaArchive（個人用・手動整理）
+# UTA Archive — 完整整合版
 
-純靜態網站，無建置、無套件。**資料全在 `data/*.csv`**，推到 GitHub 後用 GitHub Pages 上線。
-介面沿用「歌枠一覽 / 曲目 / 翻唱 / 歌手 / 播放清單 + 迷你播放器」的結構，程式全部是自己寫的。
+這是以你提供的原始 `uta-archive-handoff.zip` 為基礎整合的 GitHub Pages + Python + GitHub Actions 專案。
 
-## 資料（你主要編輯的地方）
-| 檔案 | 一列代表 |
-|---|---|
-| `data/songs/<vtuber_id>.csv` | 該歌手的歌枠中的一首歌（**一位歌手一個檔**，已由你的試算表匯入） |
-| `data/songs.csv` | 同上格式，放零星手動新增的（可空，只留表頭） |
-| `data/index.json` | 由 `validate.py` 自動產生的檔案清單，**不要手改** |
-| `data/covers.csv` | 一支翻唱影片（選填，可整支播放） |
-| `data/vtubers.csv` | 一位歌手；`songs.csv` 的 `vtuber` 欄填這裡的 `id` |
+## 保留的既有網站
 
-`songs.csv` 欄位：`date`(YYYY-MM-DD) · `stream_title` · `title` · `artist` · `vtuber` · `video`(11 碼 ID 或網址；網址帶 `&t=` 視為開始時間) · `start`(`1:23:45` / `5:30` / 秒) · `end`(可空：自動取同影片下一首的 start；**每場最後一首請手填**，否則最多只播 5 分鐘) · `note` · `verified`(對過時間軸就填 `y`)。
-`covers.csv` 欄位同上，只是沒有 `stream_title`。
+- `site/index.html`、`site/assets/` 與原本前台程式保持原樣。
+- 原始 `site/data/` 歌曲 CSV、`vtubers.csv`、`index.json`、`covers.csv` 全部保留。
+- 整合前對原始網站資料執行唯讀驗證：13 個檔案、42,203 列、0 errors、0 warnings。
+- 新歌曲只追加到 `site/data/songs/<vtuber-id>.csv`，保留原始欄位順序與 CRLF；GitHub Pages 會直接讀到新資料。
 
-用 Excel / 試算表 / VS Code 編輯，存成 **UTF-8 CSV**。
+## 目錄分工
 
-### 從試算表匯入（每位歌手一個分頁）
-```bash
-python3 scripts/import_xlsx.py 雲端硬碟歌單.xlsx --map "うら飯　紺汰=urameshikonta" --map "來-Ray-=rayray429"
-```
-- 自動辨識三種排法：備考欄的 `=HYPERLINK(...)`、`timestamp`+`video_id` 兩欄、以及混合。日期統一成 YYYY-MM-DD。
-- 轉不出「影片＋開始時間」的列不會進曲庫，會寫到 `import-report/`：
-  - `missing_videos.csv`：**缺影片 ID 的直播（每場一行）**。填好 `video` 欄後執行
-    `python3 scripts/import_xlsx.py 歌單.xlsx --videos import-report/missing_videos.csv --force`，整場的歌就會補進來。
-  - `<id>_unresolved.csv`：逐列的缺漏原因（`no_video` 缺影片、`no_start` 缺時間、`dup_start` 同影片同開始時間）。
-- **只選一個資料來源**：匯入後若在 CSV 手動修改，就不要再用 `--force` 重匯（預設已會略過已存在的檔案）。想繼續在試算表維護的話，就不要手改 CSV。
-
-### 快速輸入整場時間軸
-把 YouTube 說明欄的歌單貼進來，一次產生整場的列：
-```bash
-python3 scripts/import_timestamps.py --video https://youtu.be/XXXXXXXXXXX --vtuber bonchan \
-  --date 2026-01-01 --title "【歌枠】範例" --end 2:10:00   # 貼上時間軸後 Ctrl-D
-```
-支援 `1:23:45 曲名 / 原唱`、`01. 5:30 曲名 - 原唱`、`[0:03:10] 曲名／原唱`；加 `--dry-run` 先預覽。產生的列 `verified` 留空，對照影片校對後再填 `y`。
-
-### 檢查資料
-```bash
-python3 scripts/validate.py            # 格式/重複/未知歌手/時間；有錯誤 exit 1；同時更新 data/index.json
-python3 scripts/validate.py --strict   # 連「未校對」「缺 end」也算錯，用來追完整度
+```text
+site/                       # GitHub Pages 網站與正式公開 CSV
+  index.html
+  assets/
+  admin/                    # 管理後台
+  data/                     # 原始網站資料；新歌追加在這裡
+data/                       # 私有流程資料（Repository 公開，但不含金鑰）
+  config/channels.json      # 管理頁設定的頻道／播放清單
+  aliases/aliases.json      # 人工確認的 Alias，初始空白
+  pending/                  # 原始時間軸、待審核、審核紀錄
+  cache/                    # 掃描與標準化快取
+backend/                    # Python 後端
+.github/workflows/          # 定時掃描、設定、審核、Alias 管理
 ```
 
-## 本機預覽與上線
+## 首次設定
+
+1. 將 ZIP 內容放入單一公開 GitHub Repository。
+2. GitHub Pages 的發布來源設為 `main` 分支 `/site`。
+3. Repository → Settings → Secrets and variables → Actions：
+   - Secret `YOUTUBE_API`：YouTube Data API Key，可用逗號分隔多組。
+   - Variable `UTA_ALLOWED_ACTORS`：允許手動觸發管理 Workflow 的 GitHub 帳號，以逗號分隔。
+4. Fine-grained PAT 僅需該 Repository 的 **Actions: Read and write**；不要授予 Contents。PAT 只在 `/admin/` 當前頁面的記憶體中使用，不寫入儲存空間。
+5. 開啟 `https://<owner>.github.io/<repo>/admin/`（若使用自訂網域則為 `/admin/`），輸入 Owner、Repository、分支與 PAT 解鎖。
+6. 在「掃描來源管理」新增 YouTube `/channel/UC...` 頻道或 `list=PL...` 播放清單。
+7. 在管理頁手動觸發一次抓歌流程，或等待每 6 小時排程。
+
+## 執行命令
+
 ```bash
-python3 -m http.server 8000     # http://localhost:8000  （不能用 file:// 開）
+python -m pip install -r requirements.txt
+export YOUTUBE_API='KEY1,KEY2'
+python -m backend.main scan
+python -m backend.main standardize --mode incremental
+python -m backend.main publish
+python -m backend.main validate
+python -m unittest discover -s tests -v
 ```
-1. 把這個資料夾的**內容**推到 repo 的 `main`（例如 `ffsean/uta-archive`）
-2. Settings → Pages → Source 選 **GitHub Actions**
-3. 之後每次 push：先跑 `validate.py`，通過才部署（`.github/workflows/pages.yml`）
 
-## 功能
-- **歌枠一覽**：依影片分組，展開看時間軸，可整場播放
-- **曲目**：同曲名＋原唱自動合併，顯示「唱過 N 次」，展開比較各版本（同曲名但原唱寫法不同會被當成不同首，請維持一致）
-- **歌手**、**翻唱**、搜尋（全形半形、平假名片假名不分；含歌手讀音）、只看已校對、`/` 聚焦搜尋
-- **播放**：YouTube 官方內嵌，自動跳到開始時間、到結束時間切下一首；從列表按 ▶ 會把整份列表當佇列；佇列可洗牌、存成播放清單
-- **播放清單**：新增/排序/移除、JSON 匯出匯入（只存在瀏覽器，請定期匯出備份）；用「影片+開始秒數」識別，同一首歌不同場的版本不會被當成重複
+Windows PowerShell 設定 Key：`$env:YOUTUBE_API='KEY1,KEY2'`。
 
-## 注意
-- 被設為禁止嵌入的影片會自動跳下一首；歌曲的 `↗` 可去 YouTube 開啟
-- 若之後改了某筆的 `start` 或 `video`，它在播放清單裡的舊紀錄會顯示「資料中已找不到」，可手動移除
-- 範例資料（SAMPLE）請在開始前刪除
-- `vtubers.csv` 的種子名單（名稱/讀音/頻道 ID）來自你先前提供的備份；若 repo 要公開，建議自行精簡或確認可接受
+## 資料處理規則
+
+- 掃描設定、原始時間軸、pending、Alias、Cache 與 `processed_run_ids.json` 位於根目錄 `data/`。
+- Incremental 以影片 ID、時間戳、原始文字產生穩定 run ID；只有發布流程成功後才寫入已處理清單。Alias 變更會清除 Cache 與 processed run IDs，讓舊 pending/raw 資料可依新規則重新標準化。
+- pending JSONL 會依序列化內容去重，避免重試時重複塞入相同待審核項目。
+- Canonical 不建立第二份歌曲資料；每次標準化從 `site/data/songs/*.csv` 建立。
+- 標準化順序：Cache → 人工 Alias → Canonical exact → difflib similarity（沿用 90% 門檻）。
+- AI 清理第一版停用，`backend/ai_cleaner.py` 只保留不呼叫外部 API 的插槽。
+- 已在任何歌曲 CSV 出現的影片整部跳過；同一新影片內不同歌曲仍可追加。
+- 不確定資料進 `data/pending/publish-pending.jsonl`，不直接寫正式 CSV。
+- 人工核准可以選擇建立 Alias；Alias 的 Canonical 必須已存在於正式歌曲 CSV。
+- 所有寫入 Workflow 共用 `uta-archive-data-writer` concurrency group；Actions 會更新最新分支後才寫入。
+
+## 管理後台
+
+- 掃描頻道／播放清單管理。
+- 待審核歌曲：修改歌名、歌手、核准或駁回。
+- Alias 管理：新增、搜尋（瀏覽器內表格）、修改、刪除；Canonical 從正式歌曲 CSV 驗證。
+- 抓歌、設定、審核與 Alias Workflow 執行紀錄。
+- PAT 不寫入 localStorage、Cookie 或檔案；鎖定或重新整理即清除。
+
+## 重要限制與安全提醒
+
+- GitHub Pages 與 Repository 是公開的，因此 `data/` 中的頻道設定、pending 原始留言、Alias、Cache、審核紀錄也可能公開。不要把私人資料或 API Key 放入這些檔案。YouTube API Key 只放 Secret。
+- PAT 只需要 Actions Read/Write；Actions 透過 `GITHUB_TOKEN` 寫入檔案。
+- 管理後台目前接受 `/channel/UC...` 頻道 URL 與 `list=PL...` 播放清單 URL；`@handle` 自動解析未納入。
+- GitHub Actions 的排程可能延遲；第一次歷史掃描需要跨多次排程續跑。
+- 本機測試與靜態檢查不等於已在你的 GitHub Repository 完成部署；需依上述步驟設定 Secrets、Variables、Pages 後進行首次線上驗收。
+
+## 驗證結果（本次整合包）
+
+- `python -m unittest discover -s tests -v`：197 tests passed。
+- `python -m backend.main validate --root .`：原始網站 13 個檔案、42,203 列、0 errors、0 warnings。
+- Python `compileall`、管理頁 JavaScript `node --check`、4 份 GitHub Actions YAML 解析均通過。
+- 原始網站中 17 個非管理頁檔案與資料檔逐位元比對，全部未變更。
+
+以上是本機驗證；尚未連接你的 GitHub 帳號、PAT、Actions 或 YouTube API 做遠端部署驗收。

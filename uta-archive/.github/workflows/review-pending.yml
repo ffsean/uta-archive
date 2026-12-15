@@ -1,0 +1,111 @@
+name: uta-archive review pending songs
+
+on:
+  workflow_dispatch:
+    inputs:
+      review_id:
+        description: 待審核資料 ID（由 /admin/ 傳入）
+        required: true
+        type: string
+      decision:
+        description: 審核決定
+        required: true
+        type: choice
+        options:
+          - approve
+          - reject
+      title:
+        description: 確認後歌名（approve 必填）
+        required: false
+        type: string
+      artist:
+        description: 確認後歌手（可留空）
+        required: false
+        type: string
+      add_to_alias:
+        description: 將原始辨識歌名加入 Alias（人工確認後）
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: uta-archive-data-writer
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ALLOWED_ACTORS: ${{ vars.UTA_ALLOWED_ACTORS }}
+      REVIEW_ID: ${{ inputs.review_id }}
+      REVIEW_DECISION: ${{ inputs.decision }}
+      REVIEW_TITLE: ${{ inputs.title }}
+      REVIEW_ARTIST: ${{ inputs.artist }}
+      REVIEW_ADD_ALIAS: ${{ inputs.add_to_alias }}
+    steps:
+      - name: Validate manual trigger actor
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, sys
+          allowed = {x.strip().lower() for x in os.environ.get('ALLOWED_ACTORS', '').split(',') if x.strip()}
+          actor = os.environ.get('GITHUB_ACTOR', '').strip().lower()
+          if not allowed or actor not in allowed:
+              print(f'拒絕未授權的審核操作：{actor or "unknown"}', file=sys.stderr)
+              raise SystemExit(1)
+          PY
+
+      - name: Checkout latest default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Refresh latest branch
+        shell: bash
+        run: |
+          branch="${{ github.event.repository.default_branch }}"
+          git fetch origin "$branch"
+          git reset --hard "origin/$branch"
+
+      - name: Apply review decision
+        shell: bash
+        run: |
+          set -euo pipefail
+          review_args=()
+          if [[ "$REVIEW_ADD_ALIAS" == "true" ]]; then review_args+=(--add-to-alias); fi
+          python -m backend.review \
+            --data-dir data \
+            --site-data-dir site/data \
+            --review-id "$REVIEW_ID" \
+            --decision "$REVIEW_DECISION" \
+            --title "$REVIEW_TITLE" \
+            --artist "$REVIEW_ARTIST" \
+            "${review_args[@]}"
+
+      - name: Validate data
+        run: python -m backend.main validate --root .
+
+      - name: Commit review result
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/ site/data/
+          if git diff --cached --quiet; then
+            echo '沒有資料變更。'
+            exit 0
+          fi
+          git commit -m "chore(review): ${REVIEW_DECISION} pending song"
+          git push origin HEAD:${{ github.event.repository.default_branch }}
